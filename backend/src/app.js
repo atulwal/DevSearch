@@ -1,5 +1,6 @@
 import express from "express";
 import pool from "./db.js";
+import { preprocess } from "./preprocess.js";
 
 const app = express();
 
@@ -16,16 +17,31 @@ app.get("/api/search", async (req, res) => {
     return res.status(400).json({ error: "Query parameter 'q' is required" });
   }
 
+  const tokens = preprocess(q);
+  const uniqueTokens = [...new Set(tokens)];
+
+  if (tokens.length === 0) {
+    return res.json({
+      query: q,
+      count: 0,
+      results: [],
+    });
+  }
+
   try {
-    const pattern = `%${q}%`;
     const sql = `
-      SELECT id, source, source_id, url, score, title, author, created_at
-      FROM documents
-      WHERE title ILIKE $1 OR body ILIKE $1
-      ORDER BY score DESC NULLS LAST, created_at DESC
-      LIMIT 20
+      SELECT d.id, d.source, d.source_id, d.url, d.score, d.title, d.author, d.created_at,
+       COUNT(DISTINCT t.id) AS matched_terms,
+       SUM(p.term_frequency) AS total_tf
+FROM terms t
+JOIN postings p ON p.term_id = t.id
+JOIN documents d ON d.id = p.document_id
+WHERE t.term = ANY($1)
+GROUP BY d.id
+ORDER BY matched_terms DESC, total_tf DESC, d.score DESC NULLS LAST
+LIMIT 20
     `;
-    const result = await pool.query(sql, [pattern]);
+    const result = await pool.query(sql, [uniqueTokens]);
 
     res.json({
       query: q,
